@@ -1,4 +1,12 @@
-const API_URL = import.meta.env.VITE_API_URL || '/api'
+const normalizeApiBaseUrl = (value) => {
+  const baseUrl = value.trim().replace(/\/+$/, '')
+  if (!baseUrl) return '/api'
+  if (/\/api$/i.test(baseUrl)) return baseUrl.replace(/\/api$/i, '/api')
+  return `${baseUrl}/api`
+}
+
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
+const API_URL = configuredApiUrl ? normalizeApiBaseUrl(configuredApiUrl) : '/api'
 
 // Capa de acceso a datos del frontend: centraliza HTTP, sesión y respuestas de la API.
 export async function apiRequest(path, { token, ...options } = {}) {

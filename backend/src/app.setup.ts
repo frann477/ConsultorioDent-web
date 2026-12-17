@@ -2,10 +2,35 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common'
 import { apiReference } from '@scalar/nestjs-api-reference'
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger'
 
-const parseCorsOrigins = (rawOrigins?: string): string[] | true => {
-  const value = (rawOrigins || 'http://localhost:5173,http://localhost:8080').trim()
-  if (value === '*') return true
-  return value.split(',').map((origin) => origin.trim()).filter(Boolean)
+const VERCEL_PREVIEW_HOST =
+  /^consultorio-dent-(?:[a-z0-9]+-)*[a-z0-9]+-francis-f70a\.vercel\.app$/
+
+const parseCorsOrigins = (rawOrigins?: string): Set<string> => {
+  const configuredOrigins = (rawOrigins || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+  if (configuredOrigins.includes('*')) {
+    throw new Error('CORS_ORIGINS debe contener dominios específicos; no se permite "*".')
+  }
+
+  const origins = new Set(configuredOrigins)
+  if (process.env.NODE_ENV !== 'production') {
+    origins.add('http://localhost:5173')
+    origins.add('http://localhost:8080')
+  }
+  return origins
+}
+
+const isAllowedVercelPreview = (origin: string): boolean => {
+  try {
+    const url = new URL(origin)
+    return url.protocol === 'https:' &&
+      url.origin === origin &&
+      VERCEL_PREVIEW_HOST.test(url.hostname)
+  } catch {
+    return false
+  }
 }
 
 // Configura prefijo, CORS, validación y Swagger sobre NestJS.
@@ -14,10 +39,16 @@ export function configureApp(app: INestApplication): void {
   const expressApp = app.getHttpAdapter().getInstance()
   expressApp.set('trust proxy', process.env.TRUST_PROXY === 'true')
 
+  const allowedOrigins = parseCorsOrigins(process.env.CORS_ORIGINS)
   app.enableCors({
-    origin: parseCorsOrigins(process.env.CORS_ORIGINS),
+    origin: (origin, callback) => {
+      callback(null, !origin || allowedOrigins.has(origin) || isAllowedVercelPreview(origin))
+    },
+    credentials: false,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    optionsSuccessStatus: 204,
+    preflightContinue: false,
   })
 
   app.useGlobalPipes(new ValidationPipe({

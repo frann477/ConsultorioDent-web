@@ -41,12 +41,9 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       APP_URL: http://localhost:${FRONTEND_PORT:-8080}
       CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-8080}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-      SMTP_SECURE: "${SMTP_SECURE:-false}"
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_FROM_MAIL: ${BREVO_FROM_MAIL:-}
+      BREVO_FROM_NAME: ${BREVO_FROM_NAME:-Sonrisa Clínica}
     expose:
       - "3000"
     healthcheck:

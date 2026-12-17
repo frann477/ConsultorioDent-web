@@ -20,6 +20,8 @@ frontend/
     styles/        Estilos globales y de página
     utils/         Utilidades compartidas
   public/
+  vercel.json
+  .env.example
   package.json
   vite.config.js
 backend/
@@ -104,8 +106,8 @@ Variables principales:
 | `ADMIN_PASSWORD` | Contraseña inicial opcional para el administrador; si se omite se genera una aleatoria en el log. |
 | `DATA_FILE` | Ruta opcional del JSON heredado para importación inicial. |
 | `APP_URL` | URL del frontend usada en enlaces de recuperación. |
-| `CORS_ORIGINS` | Orígenes frontend permitidos, separados por coma. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURE` | Entrega por correo de enlaces de recuperación. |
+| `CORS_ORIGINS` | Orígenes frontend exactos permitidos, separados por coma y sin rutas; no admite `*`. |
+| `BREVO_API_KEY`, `BREVO_FROM_MAIL`, `BREVO_FROM_NAME` | API transaccional de Brevo; requiere una clave API y un remitente verificado. |
 | `VITE_API_URL` | URL base de la API en el frontend; por defecto `/api`. |
 
 No publiques `.env` ni datos clínicos. `.env` está excluido por `.gitignore`; rota cualquier secreto que haya sido expuesto fuera de un entorno seguro.
@@ -124,7 +126,7 @@ El respaldo no replica ni sincroniza datos entre Neon y PostgreSQL local. Si una
 - Gestión de pacientes, odontólogos y citas; búsquedas, filtros y estado de las citas.
 - Cuentas de administrador y recepción, con permisos por rol.
 - Inicio de sesión con contraseñas cifradas, CAPTCHA aritmético y bloqueo temporal por intentos fallidos.
-- Recuperación de contraseña por correo cuando se configura SMTP.
+- Recuperación de contraseña por correo mediante Brevo; los enlaces son de un solo uso y vencen en 15 minutos.
 - Bitácora de accesos para administradores y reporte PDF de citas.
 
 La API ofrece documentación Swagger y Scalar. Para ejecutar la aplicación con Docker, configura `DB_PASSWORD` y `JWT_SECRET` en `.env`; añade `DATABASE_URL` si quieres usar Neon como base principal. Luego ejecuta:
@@ -134,6 +136,24 @@ docker compose up --build
 ```
 
 La aplicación quedará disponible en `http://localhost:8080`; Scalar en `http://localhost:8080/reference`. El servicio `db` proporciona PostgreSQL local para el respaldo y conserva sus datos en un volumen Docker (puerto local `5433`, configurable con `LOCAL_DB_PORT`). Scalar carga su interfaz desde el CDN predeterminado, por lo que el navegador necesita acceso a Internet para mostrarla.
+
+### Render con Docker
+
+Para desplegar solo la API desde este monorepo, configura el servicio Docker de Render así:
+
+- **Root Directory:** `backend`
+- **Dockerfile Path:** `Dockerfile`
+- **Docker Context Directory:** `.`
+
+El contexto debe ser `backend/`, porque las instrucciones `COPY package*.json`, `COPY src` y `COPY tsconfig*.json` usan rutas relativas a esa carpeta. Si dejas Root Directory vacío, usa **Dockerfile Path** `backend/Dockerfile` y **Docker Context Directory** `backend`.
+
+### Frontend en Vercel
+
+Importa el repositorio en Vercel y configura **Root Directory** como `frontend`, **Framework Preset** como Vite, **Build Command** como `npm run build` y **Output Directory** como `dist`. `frontend/vercel.json` hace que las rutas de la SPA carguen `index.html`.
+
+En las variables de entorno de Vercel define `VITE_API_URL` con la URL de la API de Render, incluyendo `/api` (consulta el valor de ejemplo en `frontend/.env.example`). Después del primer despliegue, copia el dominio público asignado por Vercel y configúralo en el servicio de Render como `CORS_ORIGINS` y `APP_URL`, sin barra final. Vuelve a desplegar el backend para aplicar esos cambios.
+
+El backend permite `localhost:5173` y `localhost:8080` en desarrollo, y los dominios Preview HTTPS del proyecto Vercel `consultorio-dent` bajo el equipo `francis-f70a`. Configura el dominio estable de producción explícitamente en `CORS_ORIGINS` de Render; no uses comodines.
 
 ## API principal
 

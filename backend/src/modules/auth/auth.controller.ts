@@ -17,7 +17,6 @@ import { JwtService } from '@nestjs/jwt'
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger'
 import { compare, hash } from 'bcryptjs'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createTransport } from 'nodemailer'
 import type { Request } from 'express'
 import { AuthenticatedRequest, CurrentUser, JwtAuthGuard } from '../../security/auth'
 import { DatabaseService } from '../../infrastructure/database.service'
@@ -123,27 +122,85 @@ export class AuthController {
       const token = randomBytes(32).toString('hex')
       const tokenHash = createHash('sha256').update(token).digest('hex')
       await this.database.createResetToken(user.id, tokenHash, Date.now() + 15 * 60_000)
-      const resetUrl = `${process.env.APP_URL || 'http://localhost:5173'}/?reset=${encodeURIComponent(token)}`
-      if (process.env.SMTP_HOST) {
-        const transporter = createTransport({
-          host: process.env.SMTP_HOST,
-          port: Number(process.env.SMTP_PORT || 587),
-          secure: process.env.SMTP_SECURE === 'true',
-          auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } : undefined,
-        })
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || process.env.SMTP_USER,
-          to: user.email,
-          subject: 'Recuperación de acceso a Sonrisa',
-          text: `Restablece tu contraseña en 15 minutos: ${resetUrl}`,
-        })
-      } else if (process.env.NODE_ENV === 'production') {
-        throw new ServiceUnavailableException('Configura SMTP_HOST para enviar correos de recuperación en producción.')
-      } else {
-        console.info(`Enlace de recuperación de ${user.email}: ${resetUrl}`)
-      }
+      const resetUrl = new URL(process.env.APP_URL || 'http://localhost:5173')
+      resetUrl.pathname = '/'
+      resetUrl.search = ''
+      resetUrl.searchParams.set('reset', token)
+      await this.sendRecoveryEmail(user.email, resetUrl.toString())
     }
     return { message: 'Si el correo está registrado, recibirás instrucciones para recuperar tu contraseña.' }
+  }
+
+  private async sendRecoveryEmail(email: string, resetUrl: string) {
+    const apiKey = process.env.BREVO_API_KEY?.trim()
+    if (!apiKey) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new ServiceUnavailableException('Configura BREVO_API_KEY para enviar correos de recuperación.')
+      }
+      console.info(`Enlace de recuperación de ${email}: ${resetUrl}`)
+      return
+    }
+
+    const senderEmail = process.env.BREVO_FROM_MAIL?.trim()
+    if (!senderEmail) {
+      throw new ServiceUnavailableException('Configura BREVO_FROM_MAIL con un remitente verificado en Brevo.')
+    }
+
+    const safeResetUrl = resetUrl
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+    const senderName = process.env.BREVO_FROM_NAME?.trim()
+    let response: Response
+    try {
+      response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'api-key': apiKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            email: senderEmail,
+            ...(senderName ? { name: senderName } : {}),
+          },
+          to: [{ email }],
+          subject: 'Recuperación de acceso a Sonrisa',
+          textContent: `Restablece tu contraseña en 15 minutos: ${resetUrl}`,
+          htmlContent: `
+            <div style="font-family:Arial,sans-serif;line-height:1.6;color:#24324a;max-width:560px;margin:0 auto;padding:24px">
+              <h1 style="font-size:22px">Recupera tu acceso a Sonrisa</h1>
+              <p>Recibimos una solicitud para cambiar la contraseña de tu cuenta.</p>
+              <p><a href="${safeResetUrl}" style="display:inline-block;background:#2368d8;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none">Crear nueva contraseña</a></p>
+              <p>El enlace es de un solo uso y vence en 15 minutos.</p>
+              <p>Si no solicitaste este cambio, puedes ignorar este mensaje.</p>
+            </div>
+          `,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Error desconocido'
+      console.error(`No se pudo conectar con Brevo para enviar la recuperación: ${message}`)
+      throw new ServiceUnavailableException('No se pudo conectar con Brevo para enviar el correo de recuperación.')
+    }
+
+    if (!response.ok) {
+      let errorDetails = 'sin detalles adicionales'
+      const errorBody = await response.text()
+      try {
+        const brevoError = JSON.parse(errorBody) as { code?: unknown; message?: unknown }
+        const code = typeof brevoError.code === 'string' ? brevoError.code : ''
+        const message = typeof brevoError.message === 'string' ? brevoError.message : ''
+        errorDetails = [code, message].filter(Boolean).join(': ') || errorDetails
+      } catch {
+        console.error(`Brevo devolvió una respuesta de error no JSON (HTTP ${response.status}).`)
+      }
+      console.error(`Brevo rechazó el correo de recuperación (HTTP ${response.status}): ${errorDetails}`)
+      throw new ServiceUnavailableException(`Brevo rechazó el correo de recuperación (HTTP ${response.status}).`)
+    }
   }
 
   @Post('reset-password')
