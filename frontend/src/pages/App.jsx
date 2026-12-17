@@ -102,6 +102,15 @@ function App() {
   const token = session?.accessToken
 
   useEffect(() => {
+    if (!mobileNav) return undefined
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileNav(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [mobileNav])
+
+  useEffect(() => {
     let active = true
     const initialize = async () => {
       const savedSession = readSession()
@@ -292,7 +301,7 @@ function App() {
     <div className="app-shell">
       {mobileNav && <button className="nav-scrim" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
 
-      <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
+      <aside id="primary-sidebar" className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
         <div className="brand">
           <div className="brand-mark"><Icon name="tooth" size={23} /></div>
           <div>
@@ -326,7 +335,13 @@ function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-left">
-            <button className="mobile-menu icon-button" aria-label="Abrir menú" onClick={() => setMobileNav(true)}>
+            <button
+              className="mobile-menu icon-button"
+              aria-label="Abrir menú"
+              aria-controls="primary-sidebar"
+              aria-expanded={mobileNav}
+              onClick={() => setMobileNav(true)}
+            >
               <Icon name="menu" />
             </button>
             <div className="breadcrumb">
@@ -350,6 +365,7 @@ function App() {
             <Dashboard
               patients={activePatients}
               doctors={activeDoctors}
+              appointments={activeAppointments}
               todayAppointments={todayAppointments}
               upcoming={upcoming}
               pendingCount={pendingCount}
@@ -482,13 +498,25 @@ function App() {
 
 // Módulo de panel: métricas, agenda de hoy y próximas citas.
 // Dashboard: resumen de actividad, agenda próxima, estados y descarga del reporte.
-function Dashboard({ patients, doctors, todayAppointments, upcoming, pendingCount, patientMap, doctorMap, session, onPage, onAdd, onStatus, onReport }) {
+function Dashboard({ patients, doctors, appointments, todayAppointments, upcoming, pendingCount, patientMap, doctorMap, session, onPage, onAdd, onStatus, onReport }) {
   const stats = [
     { label: 'Pacientes', value: patients.length, change: 'Activos en directorio', icon: 'users', color: 'mint' },
     { label: 'Doctores', value: doctors.length, change: `${doctors.filter((doctor) => doctor.available).length} disponibles`, icon: 'tooth', color: 'lavender' },
     { label: 'Citas hoy', value: todayAppointments.length, change: `${todayAppointments.filter((item) => item.status === 'pendiente').length} pendientes`, icon: 'calendar', color: 'peach' },
     { label: 'Pendientes', value: pendingCount, change: 'Por atender', icon: 'clock', color: 'blue' },
   ]
+  const appointmentStatuses = [
+    { status: 'pendiente', label: 'Pendientes', color: 'pending' },
+    { status: 'atendida', label: 'Atendidas', color: 'completed' },
+    { status: 'cancelada', label: 'Canceladas', color: 'cancelled' },
+  ].map((item) => {
+    const value = appointments.filter((appointment) => appointment.status === item.status).length
+    return {
+      ...item,
+      value,
+      percentage: appointments.length ? Math.round((value / appointments.length) * 100) : 0,
+    }
+  })
 
   return (
     <>
@@ -574,6 +602,38 @@ function Dashboard({ patients, doctors, todayAppointments, upcoming, pendingCoun
           )}
         </section>
       </div>
+
+      <section className="panel status-chart-panel" aria-labelledby="appointment-status-title">
+        <div className="panel-header">
+          <div>
+            <h2 id="appointment-status-title">Citas por estado</h2>
+            <p>{appointments.length} citas registradas</p>
+          </div>
+        </div>
+        {appointments.length ? (
+          <div className="status-chart" role="list" aria-label="Distribución de citas por estado">
+            {appointmentStatuses.map((item) => (
+              <div className="status-chart-row" key={item.status} role="listitem">
+                <span className="status-chart-label">{item.label}</span>
+                <div
+                  className="status-chart-track"
+                  role="progressbar"
+                  aria-label={`${item.label}: ${item.value} ${item.value === 1 ? 'cita' : 'citas'}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={item.percentage}
+                >
+                  <span className={`status-chart-fill ${item.color}`} style={{ width: `${item.percentage}%` }} />
+                </div>
+                <strong className="status-chart-value">{item.value}</strong>
+                <span className="status-chart-percentage">{item.percentage}%</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="status-chart-empty">No hay citas registradas para mostrar.</p>
+        )}
+      </section>
     </>
   )
 }

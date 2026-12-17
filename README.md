@@ -155,6 +155,12 @@ En las variables de entorno de Vercel define `VITE_API_URL` con la URL de la API
 
 El backend permite `localhost:5173` y `localhost:8080` en desarrollo, y los dominios Preview HTTPS del proyecto Vercel `consultorio-dent` bajo el equipo `francis-f70a`. Configura el dominio estable de producción explícitamente en `CORS_ORIGINS` de Render; no uses comodines.
 
+#### Instalar en celular
+
+La aplicación ofrece un manifiesto y un service worker, por lo que puede instalarse desde un navegador compatible una vez publicada bajo HTTPS. En Android, abre el sitio en Chrome y elige **Instalar aplicación** o **Añadir a pantalla de inicio**. En iPhone/iPad, abre el sitio en Safari, pulsa **Compartir** y elige **Añadir a pantalla de inicio**.
+
+El diseño adapta la navegación y los formularios a pantallas pequeñas; las tablas anchas se pueden desplazar horizontalmente. El service worker solo almacena recursos estáticos con hash e iconos. No guarda páginas HTML, respuestas de la API, tokens ni datos clínicos. La aplicación necesita conexión para consultar y modificar información clínica; no ofrece operaciones clínicas offline.
+
 ## API principal
 
 Rutas bajo `/api`:
