@@ -1,15 +1,17 @@
 # Base de datos
 
-La aplicación utiliza PostgreSQL. En producción, Neon provisiona la base y entrega su cadena `DATABASE_URL`; el backend garantiza las tablas al iniciar mediante `backend/src/infrastructure/database.service.ts`.
+La API usa Neon como base principal si `DATABASE_URL` está configurada y PostgreSQL local como respaldo mediante `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` y `DB_NAME`.
 
 ## Esquema de referencia
 
-`scripts/schema.sql` contiene el esquema relacional PostgreSQL para inspección o ejecución manual en la base de Neon. La ejecución normal de la aplicación crea/verifica las tablas automáticamente.
+`scripts/schema.sql` contiene el esquema PostgreSQL de referencia. Con `DB_SYNC=true` (predeterminado), el backend crea/verifica las tablas al iniciar.
 
 ## Conexión
 
-Configura `DATABASE_URL` en el `.env` de la raíz o como variable secreta en el proveedor de despliegue. Usa la cadena generada por Neon y mantenla privada. Para PostgreSQL local, puedes dejar `DATABASE_URL` vacío y configurar `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` y `DB_NAME`.
+Guarda en `.env` la cadena pooled de Neon con `sslmode=require`; no la incluyas en el frontend ni en Git. Configura los parámetros locales para el respaldo y `DB_SSL=true` solo si el PostgreSQL local requiere TLS. Para administrar el esquema fuera del arranque automático, establece `DB_SYNC=false`.
+
+Si Neon no está disponible, la API cambia al pool local al iniciar o al detectar una caída de conexión, y reintenta una vez la operación interrumpida. El cambio no replica datos; la API permanece en local hasta reiniciarse. Si Neon aplicó una escritura pero se perdió la respuesta, las bases pueden divergir.
 
 ## Datos heredados
 
-`backend/data/sonrisa.json` es un archivo local opcional de importación inicial, no el almacenamiento activo. Cuando se usa `DATABASE_URL`, la importación requiere `IMPORT_LEGACY_DATA=true` para evitar enviar datos locales a la nube accidentalmente. `DATA_FILE` permite indicar otra ruta. El archivo se mantiene fuera del control de versiones.
+`backend/data/sonrisa.json` es un archivo local opcional de importación inicial, no el almacenamiento activo. Si las tablas están vacías, el backend intenta cargarlo; `DATA_FILE` permite indicar otra ruta. El archivo se mantiene fuera del control de versiones.

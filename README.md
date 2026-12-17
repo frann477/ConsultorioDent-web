@@ -1,13 +1,12 @@
-# Sonrisa · Gestión de clínica dental
+# Sonrisa · Clínica dental
 
-Aplicación para administrar pacientes, odontólogos, citas y cuentas de acceso de una clínica dental. El repositorio separa el frontend React/Vite, la API NestJS y los recursos de base de datos.
+Sistema para administrar pacientes, odontólogos, citas y cuentas de acceso. La interfaz React consume una API NestJS conectada a Neon con PostgreSQL local como respaldo.
 
 ## Tecnologías
 
 - Frontend: React 19, Vite 8 y Oxlint.
-- Backend: NestJS 11, TypeScript, JWT, Swagger/Scalar y `pg` (node-postgres).
-- Base de datos: PostgreSQL en Neon.
-- Despliegue: Vercel (Frontend y Backend Serverless), Docker Compose, Nginx y Kubernetes.
+- Backend: NestJS 11, TypeScript, JWT, Swagger y `pg` (node-postgres).
+- Base de datos: Neon (PostgreSQL) con respaldo local configurable.
 
 ## Estructura
 
@@ -23,24 +22,21 @@ frontend/
   public/
   package.json
   vite.config.js
-  Dockerfile
 backend/
   src/
     config/        Variables de entorno
-    infrastructure/ Persistencia PostgreSQL y migración de datos
-    presentation/  Controladores HTTP y validación de peticiones
+    infrastructure/ Persistencia PostgreSQL
+    modules/       Módulos NestJS por función clínica
+    presentation/  DTOs compartidos para validar peticiones
     security/      Guards JWT y roles
   data/            Datos JSON heredados locales (ignorado por Git)
   package.json
-  Dockerfile
 database/
   scripts/schema.sql
   README.md
 docs/
   architecture.md
-k8s/               Manifiestos Kubernetes
 .env.example       Plantilla de configuración local
-docker-compose.yml
 README.md
 ```
 
@@ -49,7 +45,7 @@ Consulta [docs/architecture.md](./docs/architecture.md) para el flujo entre capa
 ## Requisitos
 
 - Node.js 20.19 o posterior y npm.
-- Una base PostgreSQL disponible; Neon es la opción de despliegue documentada.
+- Una base PostgreSQL disponible en Neon y una instancia local para el respaldo.
 
 ## Instalación y ejecución local
 
@@ -72,7 +68,7 @@ Inicia Vite en otra terminal:
 npm run dev
 ```
 
-Frontend: `http://localhost:5173`. API: `http://localhost:3000/api`; documentación Swagger: `http://localhost:3000/docs`; referencia Scalar: `http://localhost:3000/reference`; esquema OpenAPI JSON: `http://localhost:3000/docs-json`. En desarrollo, Vite reenvía `/api`, `/docs`, `/docs-json` y `/reference` al backend.
+Frontend: `http://localhost:5173`. API: `http://localhost:3000/api`; Swagger: `http://localhost:3000/docs`; Scalar: `http://localhost:3000/reference`; esquema OpenAPI JSON: `http://localhost:3000/docs-json`. En desarrollo, Vite reenvía esas rutas al backend.
 
 Comandos de validación y compilación disponibles desde la raíz:
 
@@ -99,12 +95,14 @@ Variables principales:
 | --- | --- |
 | `PORT` | Puerto de la API; por defecto `3000`. |
 | `JWT_SECRET` | Secreto de firma JWT; obligatorio en producción. |
-| `DATABASE_URL` | Cadena de conexión PostgreSQL; en Neon usa la URL con `sslmode=require`. |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Conexión PostgreSQL local en desarrollo si `DATABASE_URL` está vacía; puerto `5432`, usuario `postgres`, base `clinica_dental`. No sustituye `DATABASE_URL` en producción. |
+| `DATABASE_URL` | Conexión principal a Neon; usa la cadena pooled con `sslmode=require`. Si está vacía, se usa PostgreSQL local directamente. |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Conexión PostgreSQL local para uso directo o como respaldo de Neon. |
+| `DB_SSL` | `true` si el PostgreSQL local requiere TLS; por defecto `false`. |
+| `DB_SYNC` | `true` para crear/verificar tablas al iniciar; usa `false` si administras el esquema manualmente. |
+| `FRONTEND_PORT`, `LOCAL_DB_PORT` | Puertos publicados por Docker Compose; por defecto `8080` y `5433`. |
 | `ADMIN_EMAIL` | Correo para la cuenta administradora inicial. |
 | `ADMIN_PASSWORD` | Contraseña inicial opcional para el administrador; si se omite se genera una aleatoria en el log. |
 | `DATA_FILE` | Ruta opcional del JSON heredado para importación inicial. |
-| `IMPORT_LEGACY_DATA` | Debe ser `true` para importar explícitamente el JSON cuando se usa `DATABASE_URL`; por defecto los datos locales no se envían a Neon. |
 | `APP_URL` | URL del frontend usada en enlaces de recuperación. |
 | `CORS_ORIGINS` | Orígenes frontend permitidos, separados por coma. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURE` | Entrega por correo de enlaces de recuperación. |
@@ -114,39 +112,28 @@ No publiques `.env` ni datos clínicos. `.env` está excluido por `.gitignore`; 
 
 ## Base de datos
 
-Neon crea la base y proporciona `DATABASE_URL`; el backend crea/verifica las tablas dentro de esa base al iniciar. El esquema PostgreSQL de referencia está en [database/scripts/schema.sql](./database/scripts/schema.sql).
+Con `DATABASE_URL` configurada, Neon es la base principal. Si Neon no responde al iniciar, o pierde la conexión mientras corre la API, el backend cambia a PostgreSQL local. Si la URL está vacía, usa la base local directamente. Los errores de credenciales, permisos o esquema no activan el respaldo: se muestran para corregir la configuración.
 
-Si las tablas están vacías, el backend inicializa datos de demostración. El JSON local `backend/data/sonrisa.json` no se importa automáticamente a una base indicada mediante `DATABASE_URL`; para autorizar esa importación, establece `IMPORT_LEGACY_DATA=true` y verifica primero que el archivo no contenga datos personales que no quieras subir. El archivo está excluido de Git. En Docker, `DATA_FILE` apunta al volumen `/app/data/sonrisa.json`.
+El backend crea/verifica las tablas al iniciar si `DB_SYNC=true`. Al activar el respaldo, prepara también el esquema y los datos iniciales en PostgreSQL local. Si ambas bases están vacías, la importación del JSON heredado en `backend/data/sonrisa.json` puede ejecutarse; el archivo se excluye de Git.
 
-Cambiar la conexión de MySQL a Neon no copia registros que ya existan en una base MySQL. La importación opcional solo lee el JSON heredado; para datos que estén únicamente en MySQL hace falta una migración/exportación aparte.
+El respaldo no replica ni sincroniza datos entre Neon y PostgreSQL local. Si una conexión se corta durante una operación, la API cambia a local y la reintenta una vez; si Neon alcanzó a aplicar una escritura antes de perder la respuesta, ambas bases podrían quedar con cambios distintos. La API permanece en local hasta reiniciarse; al arrancar de nuevo, vuelve a elegir Neon si está disponible. Por eso, los cambios hechos en local durante una caída no aparecerán automáticamente en Neon.
 
-## Docker Compose
+## Funcionalidades
 
-Copia `.env.example` a `.env` si aún no existe y configura `DATABASE_URL` con una cadena PostgreSQL de Neon. Docker Compose ejecuta el backend en modo producción y requiere `DATABASE_URL`; las variables `DB_*` son una alternativa solo para desarrollo local fuera de Docker.
+- Inicio con resumen y agenda del día.
+- Gestión de pacientes, odontólogos y citas; búsquedas, filtros y estado de las citas.
+- Cuentas de administrador y recepción, con permisos por rol.
+- Inicio de sesión con contraseñas cifradas, CAPTCHA aritmético y bloqueo temporal por intentos fallidos.
+- Recuperación de contraseña por correo cuando se configura SMTP.
+- Bitácora de accesos para administradores y reporte PDF de citas.
+
+La API ofrece documentación Swagger y Scalar. Para ejecutar la aplicación con Docker, configura `DB_PASSWORD` y `JWT_SECRET` en `.env`; añade `DATABASE_URL` si quieres usar Neon como base principal. Luego ejecuta:
 
 ```powershell
 docker compose up --build
 ```
 
-Frontend: `http://localhost:8080`; API: `http://localhost:8080/api`; Swagger: `http://localhost:8080/docs`; Scalar: `http://localhost:8080/reference`. Nginx sirve el frontend y proxifica las solicitudes al backend. Los datos del backend persisten en el volumen `sonrisa-data`.
-
-## Kubernetes
-
-Los manifiestos están en `k8s/deployment.yaml`. Guarda `DATABASE_URL` y `JWT_SECRET` como Kubernetes Secrets. Antes de desplegar, actualiza imágenes, `APP_URL` y orígenes CORS para tu entorno. No guardes valores secretos en YAML.
-
-## Despliegue gratuito en Vercel + Neon
-
-El repositorio incluye configuración lista para desplegar **backend y frontend en Vercel** conectados a **PostgreSQL en Neon** creando dos proyectos en Vercel desde el mismo repositorio de GitHub:
-
-1. **Backend en Vercel** (`Root Directory`: `backend`):
-   - Usa `backend/vercel.json` y el entrypoint serverless `backend/api/index.js`.
-   - Configura las variables de entorno en Vercel: `NODE_ENV=production`, `DATABASE_URL` (de Neon con `sslmode=require`), `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (opcional), `APP_URL` (URL del frontend en Vercel) y `CORS_ORIGINS` (URL del frontend en Vercel).
-   - La documentación queda publicada en `/docs` (Swagger UI), `/reference` (Scalar) y `/docs-json` (OpenAPI JSON).
-2. **Frontend en Vercel** (`Root Directory`: `frontend`):
-   - Usa `frontend/vercel.json`.
-   - Configura la variable de entorno `VITE_API_URL` apuntando a `https://<tu-backend>.vercel.app/api`.
-
-También puedes alojar el backend en Render como servicio Docker si prefieres un contenedor persistente. Cloudinary no es necesario porque la aplicación no carga imágenes de usuario. Brevo tampoco es obligatorio como proveedor: la recuperación de contraseña usa SMTP genérico, por lo que configura cualquier SMTP compatible solo si necesitas enviar correos en producción. La verificación CAPTCHA actual es aritmética; Cloudflare Turnstile y UptimeRobot son opcionales y no están integrados.
+La aplicación quedará disponible en `http://localhost:8080`; Scalar en `http://localhost:8080/reference`. El servicio `db` proporciona PostgreSQL local para el respaldo y conserva sus datos en un volumen Docker (puerto local `5433`, configurable con `LOCAL_DB_PORT`). Scalar carga su interfaz desde el CDN predeterminado, por lo que el navegador necesita acceso a Internet para mostrarla.
 
 ## API principal
 

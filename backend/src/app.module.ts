@@ -1,38 +1,27 @@
 import { Module } from '@nestjs/common'
-import { JwtModule } from '@nestjs/jwt'
-import { JwtAuthGuard, RolesGuard } from './security/auth'
-import {
-  AccessLogsController,
-  AppointmentsController,
-  AuthController,
-  DoctorsController,
-  HealthController,
-  PatientsController,
-  ReportsController,
-  UsersController,
-} from './presentation/app.controller'
-import { DatabaseService } from './infrastructure/database.service'
+import { AccessLogsModule } from './modules/access-logs/access-logs.module'
+import { AppointmentsModule } from './modules/appointments/appointments.module'
+import { AuthModule } from './modules/auth/auth.module'
+import { DatabaseModule } from './infrastructure/database.module'
+import { DoctorsModule } from './modules/doctors/doctors.module'
+import { HealthModule } from './modules/health/health.module'
+import { PatientsModule } from './modules/patients/patients.module'
+import { ReportsModule } from './modules/reports/reports.module'
+import { SecurityModule } from './security/security.module'
+import { UsersModule } from './modules/users/users.module'
 
-// Composición del backend: enlaza rutas, controles de acceso y persistencia.
 @Module({
   imports: [
-    JwtModule.registerAsync({
-      useFactory: () => ({
-        secret: process.env.JWT_SECRET || 'development-secret-change-before-deploying',
-        signOptions: { expiresIn: '8h' },
-      }),
-    }),
+    DatabaseModule,
+    SecurityModule,
+    AuthModule,
+    PatientsModule,
+    DoctorsModule,
+    AppointmentsModule,
+    UsersModule,
+    ReportsModule,
+    AccessLogsModule,
+    HealthModule,
   ],
-  controllers: [
-    AuthController,
-    UsersController,
-    PatientsController,
-    DoctorsController,
-    AppointmentsController,
-    ReportsController,
-    AccessLogsController,
-    HealthController,
-  ],
-  providers: [DatabaseService, JwtAuthGuard, RolesGuard],
 })
 export class AppModule {}

@@ -35,10 +35,10 @@ const fetchAppData = async (activeSession) => {
 }
 
 const navItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
+  { id: 'dashboard', label: 'Inicio', icon: 'grid' },
   { id: 'patients', label: 'Pacientes', icon: 'users' },
-  { id: 'doctors', label: 'Doctores', icon: 'tooth' },
-  { id: 'appointments', label: 'Citas', icon: 'calendar' },
+  { id: 'doctors', label: 'Odontólogos', icon: 'tooth' },
+  { id: 'appointments', label: 'Agenda', icon: 'calendar' },
   { id: 'users', label: 'Usuarios', icon: 'shield', adminOnly: true },
   { id: 'logs', label: 'Bitácora', icon: 'activity', adminOnly: true },
 ]
@@ -98,7 +98,6 @@ function App() {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('todas')
   const [mobileNav, setMobileNav] = useState(false)
-  const [notificationsOpen, setNotificationsOpen] = useState(false)
 
   const token = session?.accessToken
 
@@ -157,7 +156,6 @@ function App() {
     } finally {
       localStorage.removeItem('sonrisa-session')
       setSession(null)
-      setNotificationsOpen(false)
       setPage('dashboard')
     }
   }
@@ -191,7 +189,6 @@ function App() {
   const activeAppointments = appointments.filter((item) => !item.deleted)
 
   const todayAppointments = activeAppointments.filter((appointment) => appointment.date === localDate())
-  const todayPending = todayAppointments.filter((appointment) => appointment.status === 'pendiente')
   const upcoming = [...activeAppointments]
     .filter((appointment) => appointment.date >= localDate() && appointment.status === 'pendiente')
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
@@ -202,7 +199,6 @@ function App() {
     setQuery('')
     setStatusFilter('todas')
     setMobileNav(false)
-    setNotificationsOpen(false)
     if (nextPage === 'logs') {
       void refreshAccessLogs()
     }
@@ -282,10 +278,10 @@ function App() {
   if (!session?.accessToken) return <><AuthScreen onLogin={handleLogin} />{authError && <p className="auth-startup-error">{authError}</p>}</>
 
   const pageTitle = {
-    dashboard: 'Dashboard',
+    dashboard: 'Inicio',
     patients: 'Pacientes',
-    doctors: 'Doctores',
-    appointments: 'Citas',
+    doctors: 'Odontólogos',
+    appointments: 'Agenda',
     users: 'Usuarios',
     logs: 'Bitácora de accesos',
   }[page]
@@ -317,15 +313,6 @@ function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="help-card">
-            <div className="help-icon"><Icon name="activity" size={18} /></div>
-            <strong>Estado del sistema</strong>
-            <p>Monitoreo de citas, pacientes y seguridad activa.</p>
-            <button onClick={() => changePage(isAdmin ? 'logs' : 'appointments')}>
-              {isAdmin ? 'Ver bitácora' : 'Ir a agenda'} <Icon name="arrow" size={15} />
-            </button>
-          </div>
-
           <div className="profile">
             <div className="profile-avatar">{initials(session.user.name)}</div>
             <div className="profile-info">
@@ -350,32 +337,7 @@ function App() {
           </div>
 
           <div className="topbar-actions">
-            <div className="today-label"><span className="today-dot" />{today.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
-            <div className="notification-wrap">
-              <button
-                className="icon-button notification-button"
-                aria-label="Notificaciones"
-                aria-expanded={notificationsOpen}
-                onClick={() => setNotificationsOpen((open) => !open)}
-              >
-                <Icon name="bell" size={19} />
-                {todayPending.length > 0 && <i />}
-              </button>
-              {notificationsOpen && (
-                <div className="notification-popover" role="region" aria-label="Pendientes de hoy">
-                  <strong>Agenda de hoy</strong>
-                  <p>
-                    {todayPending.length
-                      ? `Tienes ${todayPending.length} cita(s) pendiente(s) por atender hoy.`
-                      : 'No hay citas pendientes para hoy.'}
-                  </p>
-                  <button className="text-button" onClick={() => changePage('appointments')}>
-                    Ver citas <Icon name="arrow" size={14} />
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="top-avatar" title={session.user.name}>{initials(session.user.name)}</div>
+            <div className="today-label">{today.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
             <button className="button button-quiet logout-button" onClick={handleLogout} title="Cerrar sesión">
               <Icon name="logout" size={16} />
               <span>Salir</span>
@@ -388,7 +350,6 @@ function App() {
             <Dashboard
               patients={activePatients}
               doctors={activeDoctors}
-              appointments={activeAppointments}
               todayAppointments={todayAppointments}
               upcoming={upcoming}
               pendingCount={pendingCount}
@@ -521,7 +482,7 @@ function App() {
 
 // Módulo de panel: métricas, agenda de hoy y próximas citas.
 // Dashboard: resumen de actividad, agenda próxima, estados y descarga del reporte.
-function Dashboard({ patients, doctors, appointments, todayAppointments, upcoming, pendingCount, patientMap, doctorMap, session, onPage, onAdd, onStatus, onReport }) {
+function Dashboard({ patients, doctors, todayAppointments, upcoming, pendingCount, patientMap, doctorMap, session, onPage, onAdd, onStatus, onReport }) {
   const stats = [
     { label: 'Pacientes', value: patients.length, change: 'Activos en directorio', icon: 'users', color: 'mint' },
     { label: 'Doctores', value: doctors.length, change: `${doctors.filter((doctor) => doctor.available).length} disponibles`, icon: 'tooth', color: 'lavender' },
@@ -537,7 +498,10 @@ function Dashboard({ patients, doctors, appointments, todayAppointments, upcomin
           <h1>Buenos días, {session?.name || 'Usuario'} <span className="wave">✦</span></h1>
           <p className="welcome-subtitle">Resumen general del día.</p>
         </div>
-        <button className="button button-primary" onClick={onAdd}><Icon name="plus" size={18} /> Agendar cita</button>
+        <div className="heading-actions">
+          <button className="button button-outline" onClick={onReport}><Icon name="download" size={16} /> Reporte PDF</button>
+          <button className="button button-primary" onClick={onAdd}><Icon name="plus" size={18} /> Agendar cita</button>
+        </div>
       </section>
 
       <section className="stats-grid" aria-label="Resumen del sistema">
@@ -592,67 +556,24 @@ function Dashboard({ patients, doctors, appointments, todayAppointments, upcomin
 
         <section className="panel activity-panel">
           <div className="panel-header">
-            <div><h2>Estado de citas</h2><p>Distribución actual</p></div>
-            <div className="activity-icon"><Icon name="activity" size={18} /></div>
+            <div><h2>Próximas citas</h2><p>Las siguientes en agenda</p></div>
+            <button className="text-button" onClick={() => onPage('appointments')}>Ver agenda <Icon name="arrow" size={15} /></button>
           </div>
-          <div className="activity-total">{appointments.length}<span> citas registradas</span></div>
-          <div className="activity-bars" role="img" aria-label="Gráfico estadístico de citas por estado">
-            {[
-              { label: 'Atendidas', status: 'atendida', dot: 'done-dot', fill: 'done-fill' },
-              { label: 'Pendientes', status: 'pendiente', dot: 'pending-dot', fill: 'pending-fill' },
-              { label: 'Canceladas', status: 'cancelada', dot: 'cancelled-dot', fill: 'cancelled-fill' },
-            ].map((item) => {
-              const count = appointments.filter((appointment) => appointment.status === item.status).length
-              const width = appointments.length ? Math.round((count / appointments.length) * 100) : 0
-              return (
-                <div key={item.status}>
-                  <div className="activity-label">
-                    <i className={`legend-dot ${item.dot}`} />
-                    <span>{item.label}</span>
-                    <strong>{count} <small>({width}%)</small></strong>
-                  </div>
-                  <div className="bar-track"><div className={`bar-fill ${item.fill}`} style={{ width: `${width}%` }} /></div>
-                </div>
-              )
-            })}
-          </div>
-          <button className="button button-outline report-button" onClick={onReport}>
-            <Icon name="download" size={16} /> Descargar reporte PDF
-          </button>
+          {upcoming.length ? (
+            <div className="upcoming-list">
+              {upcoming.slice(0, 4).map((item) => (
+                <button className="upcoming-item" key={item.id} onClick={() => onPage('appointments')}>
+                  <span className="upcoming-date">{item.date === localDate() ? 'Hoy' : formatDate(item.date)}<small>{item.time}</small></span>
+                  <span className="upcoming-person"><strong>{patientMap[item.patientId]?.name || 'Paciente eliminado'}</strong><small>{item.treatment}</small></span>
+                  <Icon name="chevron" size={15} />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <EmptyState title="Sin próximas citas" text="Las citas pendientes aparecerán aquí." />
+          )}
         </section>
       </div>
-
-      <section className="panel upcoming-panel">
-        <div className="panel-header">
-          <div><h2>Próximas citas</h2><p>Programadas</p></div>
-          <button className="text-button" onClick={() => onPage('appointments')}>Ver todas <Icon name="arrow" size={15} /></button>
-        </div>
-
-        {upcoming.length ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>PACIENTE</th><th>FECHA</th><th>DOCTOR</th><th>TRATAMIENTO</th><th>ESTADO</th>
-                </tr>
-              </thead>
-              <tbody>
-                {upcoming.slice(0, 4).map((item) => (
-                  <tr key={item.id}>
-                    <td><div className="table-person"><div className="mini-avatar" style={{ '--avatar-hue': avatarHue(item.patientId) }}>{initials(patientMap[item.patientId]?.name)}</div><strong>{patientMap[item.patientId]?.name || 'Paciente eliminado'}</strong></div></td>
-                    <td><strong className="date-primary">{item.date === localDate() ? 'Hoy' : formatDate(item.date)}</strong><span className="date-secondary">{item.time} h</span></td>
-                    <td>{doctorMap[item.doctorId]?.name || 'Sin asignar'}</td>
-                    <td>{item.treatment}</td>
-                    <td><StatusBadge status={item.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <EmptyState title="Sin próximas citas" text="Agenda una cita para verla aquí." />
-        )}
-      </section>
     </>
   )
 }

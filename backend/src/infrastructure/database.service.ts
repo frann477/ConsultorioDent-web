@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { hash } from 'bcryptjs'
-import { Pool, type PoolClient, type QueryResultRow } from 'pg'
+import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg'
 
 type QueryParameter = string | number | boolean | Date | null
 
@@ -68,6 +68,43 @@ interface LegacyDatabaseJson {
   accessLogs?: AccessLogRecord[]
 }
 
+function readBooleanEnv(name: string, defaultValue: boolean): boolean {
+  const value = process.env[name]?.trim().toLowerCase()
+  if (!value) return defaultValue
+  if (value === 'true') return true
+  if (value === 'false') return false
+  throw new Error(`${name} debe ser "true" o "false".`)
+}
+
+const CONNECTION_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'EPIPE',
+  '57P01',
+  '57P02',
+  '57P03',
+])
+
+function isConnectionError(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String(error.code)
+    : ''
+  if (code.startsWith('08') || CONNECTION_ERROR_CODES.has(code)) return true
+  const message = error instanceof Error ? error.message : ''
+  return /connection terminated|server closed the connection|socket hang up|connection timeout/i.test(message)
+}
+
+function errorCode(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? String(error.code)
+    : 'desconocido'
+}
+
 const mapUser = (row: QueryResultRow): UserRecord => ({
   id: String(row.id),
   name: String(row.nombre),
@@ -123,48 +160,142 @@ const mapAccessLog = (row: QueryResultRow): AccessLogRecord => ({
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private pool!: Pool
+  private neonPool?: Pool
+  private localPool?: Pool
+  private activeDatabase: 'neon' | 'local' | null = null
+  private ready = false
+  private localFailover?: Promise<void>
+  private dbSync = true
   private readonly legacyFilePath = process.env.DATA_FILE || join(process.cwd(), 'data', 'sonrisa.json')
 
   async onModuleInit() {
-    const connectionString = process.env.DATABASE_URL
-    const connectionUrl = connectionString ? new URL(connectionString) : null
-    if (connectionUrl && !['postgres:', 'postgresql:'].includes(connectionUrl.protocol)) {
-      throw new Error('DATABASE_URL debe ser una URL de PostgreSQL.')
-    }
-    if (process.env.NODE_ENV === 'production' && !connectionString) {
-      throw new Error('DATABASE_URL es obligatorio en producción.')
-    }
-    if (connectionUrl && process.env.NODE_ENV === 'production') {
-      const sslMode = connectionUrl.searchParams.get('sslmode')
+    this.dbSync = readBooleanEnv('DB_SYNC', true)
+    const connectionString = process.env.DATABASE_URL?.trim()
+
+    if (connectionString) {
+      const url = new URL(connectionString)
+      if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
+        throw new Error('DATABASE_URL debe ser una URL de PostgreSQL.')
+      }
+      const sslMode = url.searchParams.get('sslmode')
       if (!sslMode || !['require', 'verify-ca', 'verify-full'].includes(sslMode)) {
-        throw new Error('DATABASE_URL debe requerir una conexión TLS con PostgreSQL.')
+        throw new Error('DATABASE_URL debe requerir una conexión TLS con PostgreSQL (sslmode=require).')
+      }
+
+      this.neonPool = this.createNeonPool(connectionString)
+      try {
+        await this.preparePool(this.neonPool)
+        this.pool = this.neonPool
+        this.activeDatabase = 'neon'
+        this.ready = true
+        console.info('Base de datos activa: Neon.')
+        return
+      } catch (error) {
+        if (!isConnectionError(error)) {
+          await this.neonPool.end()
+          this.neonPool = undefined
+          throw error
+        }
+        console.warn(`Neon no está disponible (${errorCode(error)}); se intentará PostgreSQL local.`)
+        await this.neonPool.end()
+        this.neonPool = undefined
       }
     }
-    const poolMax = process.env.VERCEL ? 5 : 10
-    this.pool = new Pool(connectionString
-      ? { connectionString, max: poolMax, enableChannelBinding: true }
-      : {
-          host: process.env.DB_HOST || '127.0.0.1',
-          port: Number(process.env.DB_PORT || 5432),
-          user: process.env.DB_USER || 'postgres',
-          password: process.env.DB_PASSWORD ?? '',
-          database: process.env.DB_NAME || 'clinica_dental',
-          max: poolMax,
-        })
-    await this.pool.query('SELECT 1')
 
-    await this.ensureSchema()
-    await this.seedIfEmpty()
+    await this.activateLocalPool()
+    this.ready = true
   }
 
   async onModuleDestroy() {
-    if (this.pool) {
-      await this.pool.end()
-    }
+    const pools = [this.neonPool, this.localPool].filter((pool): pool is Pool => Boolean(pool))
+    await Promise.all(pools.map((pool) => pool.end()))
   }
 
-  private async ensureSchema() {
-    await this.pool.query(`
+  private createLocalPool(): Pool {
+    const poolOptions: PoolConfig = {
+      host: process.env.DB_HOST || '127.0.0.1',
+      port: Number(process.env.DB_PORT || 5432),
+      user: process.env.DB_USER || 'postgres',
+      password: process.env.DB_PASSWORD ?? '',
+      database: process.env.DB_NAME || 'clinica_dental',
+      max: 10,
+      connectionTimeoutMillis: 10_000,
+    }
+    if (readBooleanEnv('DB_SSL', false)) poolOptions.ssl = true
+    return new Pool(poolOptions)
+  }
+
+  private createNeonPool(connectionString: string): Pool {
+    const pool = new Pool({
+      connectionString,
+      max: 10,
+      connectionTimeoutMillis: 10_000,
+    })
+    pool.on('error', (error) => {
+      console.error(`Error del pool Neon (${errorCode(error)}).`)
+      if (this.ready && this.activeDatabase === 'neon' && isConnectionError(error)) {
+        void this.switchToLocal(error).catch((fallbackError) => {
+          console.error('No se pudo activar PostgreSQL local como respaldo.', fallbackError)
+        })
+      }
+    })
+    return pool
+  }
+
+  private async preparePool(pool: Pool) {
+    await pool.query('SELECT 1')
+    if (this.dbSync) await this.ensureSchema(pool)
+    await this.seedIfEmpty(pool)
+  }
+
+  private async activateLocalPool() {
+    const pool = this.createLocalPool()
+    this.localPool = pool
+    try {
+      await this.preparePool(pool)
+    } catch (error) {
+      await pool.end()
+      this.localPool = undefined
+      throw error
+    }
+    this.pool = pool
+    this.activeDatabase = 'local'
+    console.info('Base de datos activa: PostgreSQL local.')
+  }
+
+  private async switchToLocal(primaryError: unknown) {
+    if (this.activeDatabase === 'local') return
+    if (!this.localFailover) {
+      this.localFailover = (async () => {
+        const pool = this.localPool || this.createLocalPool()
+        this.localPool = pool
+        try {
+          await this.preparePool(pool)
+        } catch (error) {
+          await pool.end()
+          this.localPool = undefined
+          throw error
+        }
+        this.pool = pool
+        this.activeDatabase = 'local'
+        console.warn(
+          `Conexión a Neon perdida (${errorCode(primaryError)}); ahora se usa PostgreSQL local. ` +
+          'Los cambios no se sincronizan entre ambas bases.',
+        )
+      })().finally(() => {
+        this.localFailover = undefined
+      })
+    }
+    await this.localFailover
+  }
+
+  private async prepareForConnectionFailure(pool: Pool, error: unknown) {
+    if (!this.ready || pool !== this.neonPool || !isConnectionError(error)) return
+    await this.switchToLocal(error)
+  }
+
+  private async ensureSchema(pool: Pool) {
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS usuarios (
         id CHAR(36) NOT NULL PRIMARY KEY,
         nombre VARCHAR(100) NOT NULL,
@@ -177,7 +308,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       )
     `)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS pacientes (
         id CHAR(36) NOT NULL PRIMARY KEY,
         nombre VARCHAR(100) NOT NULL,
@@ -190,7 +321,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       )
     `)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS doctores (
         id CHAR(36) NOT NULL PRIMARY KEY,
         nombre VARCHAR(100) NOT NULL,
@@ -203,7 +334,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       )
     `)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS citas (
         id CHAR(36) NOT NULL PRIMARY KEY,
         paciente_id CHAR(36) NOT NULL,
@@ -219,9 +350,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         CONSTRAINT fk_citas_doctor FOREIGN KEY (doctor_id) REFERENCES doctores(id)
       )
     `)
-    await this.pool.query(`CREATE INDEX IF NOT EXISTS idx_citas_fecha_hora ON citas (fecha, hora)`)
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_citas_fecha_hora ON citas (fecha, hora)`)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS logs_acceso (
         id CHAR(36) NOT NULL PRIMARY KEY,
         usuario_id VARCHAR(36) NOT NULL DEFAULT '',
@@ -233,9 +364,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
     `)
-    await this.pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_acceso_creado_en ON logs_acceso (creado_en)`)
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_acceso_creado_en ON logs_acceso (creado_en)`)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS captcha_challenges (
         id CHAR(36) NOT NULL PRIMARY KEY,
         answer INT NOT NULL,
@@ -243,7 +374,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       )
     `)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS login_attempts (
         email VARCHAR(254) NOT NULL PRIMARY KEY,
         count INT NOT NULL DEFAULT 0,
@@ -251,7 +382,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       )
     `)
 
-    await this.pool.query(`
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS reset_tokens (
         token_hash CHAR(64) NOT NULL PRIMARY KEY,
         user_id CHAR(36) NOT NULL,
@@ -261,8 +392,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     `)
   }
 
-  private async tableCount(table: string): Promise<number> {
-    const rows = await this.queryRows(`SELECT COUNT(*) AS total FROM ${table}`)
+  private async tableCount(table: string, pool: Pool): Promise<number> {
+    const rows = await this.queryRows(`SELECT COUNT(*) AS total FROM ${table}`, [], undefined, pool)
     return Number(rows[0]?.total || 0)
   }
 
@@ -270,18 +401,42 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     sql: string,
     values: QueryParameter[] = [],
     client?: PoolClient,
+    pool: Pool = this.pool,
   ): Promise<T[]> {
-    const result = await (client ?? this.pool).query<T>(sql, values)
-    return result.rows
+    try {
+      const result = await (client ?? pool).query<T>(sql, values)
+      return result.rows
+    } catch (error) {
+      if (!client) {
+        await this.prepareForConnectionFailure(pool, error)
+        if (pool === this.neonPool && this.activeDatabase === 'local') {
+          const result = await this.pool.query<T>(sql, values)
+          return result.rows
+        }
+      }
+      throw error
+    }
   }
 
   private async execute(
     sql: string,
     values: QueryParameter[] = [],
     client?: PoolClient,
+    pool: Pool = this.pool,
   ): Promise<number> {
-    const result = await (client ?? this.pool).query(sql, values)
-    return result.rowCount ?? 0
+    try {
+      const result = await (client ?? pool).query(sql, values)
+      return result.rowCount ?? 0
+    } catch (error) {
+      if (!client) {
+        await this.prepareForConnectionFailure(pool, error)
+        if (pool === this.neonPool && this.activeDatabase === 'local') {
+          const result = await this.pool.query(sql, values)
+          return result.rowCount ?? 0
+        }
+      }
+      throw error
+    }
   }
 
   private async readLegacyJson(): Promise<LegacyDatabaseJson | null> {
@@ -292,17 +447,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async seedIfEmpty() {
+  private async seedIfEmpty(pool: Pool) {
     const [userCount, doctorCount, patientCount, appointmentCount] = await Promise.all([
-      this.tableCount('usuarios'),
-      this.tableCount('doctores'),
-      this.tableCount('pacientes'),
-      this.tableCount('citas'),
+      this.tableCount('usuarios', pool),
+      this.tableCount('doctores', pool),
+      this.tableCount('pacientes', pool),
+      this.tableCount('citas', pool),
     ])
 
-    const allowLegacyImport = !process.env.DATABASE_URL || process.env.IMPORT_LEGACY_DATA === 'true'
-    const legacy = allowLegacyImport
-      && userCount === 0
+    const legacy = userCount === 0
       && doctorCount === 0
       && patientCount === 0
       && appointmentCount === 0
@@ -310,7 +463,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       : null
 
     if (legacy) {
-      await this.importLegacyData(legacy)
+      await this.importLegacyData(legacy, pool)
       return
     }
 
@@ -323,6 +476,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         `INSERT INTO usuarios (id, nombre, correo, rol, password_hash, estado, eliminado)
          VALUES ($1, $2, $3, 'admin', $4, 'active', FALSE)`,
         [randomUUID(), 'Administrador', adminEmail, passwordHash],
+        undefined,
+        pool,
       )
       if (configuredPassword) {
         console.log(`Cuenta administradora inicial creada: ${adminEmail}`)
@@ -342,6 +497,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           `INSERT INTO doctores (id, nombre, especialidad, correo, telefono, disponible, eliminado)
            VALUES ($1, $2, $3, $4, $5, $6, FALSE)`,
           [randomUUID(), name, specialty, email, phone, available],
+          undefined,
+          pool,
         )
       }
     }
@@ -359,13 +516,27 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           `INSERT INTO pacientes (id, nombre, correo, telefono, fecha_nacimiento, notas, eliminado)
            VALUES ($1, $2, $3, $4, $5, $6, FALSE)`,
           [randomUUID(), name, email, phone, birth, notes],
+          undefined,
+          pool,
         )
       }
     }
 
     if (appointmentCount === 0) {
-      const patients = await this.listPatients()
-      const doctors = await this.listDoctors()
+      const patientRows = await this.queryRows(
+        `SELECT * FROM pacientes WHERE eliminado = FALSE ORDER BY creado_en ASC`,
+        [],
+        undefined,
+        pool,
+      )
+      const doctorRows = await this.queryRows(
+        `SELECT * FROM doctores WHERE eliminado = FALSE ORDER BY creado_en ASC`,
+        [],
+        undefined,
+        pool,
+      )
+      const patients = patientRows.map(mapPatient)
+      const doctors = doctorRows.map(mapDoctor)
       if (patients.length >= 5 && doctors.length >= 3) {
         const date = new Date().toISOString().slice(0, 10)
         const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
@@ -381,13 +552,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             `INSERT INTO citas (id, paciente_id, doctor_id, fecha, hora, tratamiento, estado, notas, eliminado)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
             [randomUUID(), patientId, doctorId, apptDate, time, treatment, status, notes],
+            undefined,
+            pool,
           )
         }
       }
     }
   }
 
-  private async importLegacyData(legacy: LegacyDatabaseJson) {
+  private async importLegacyData(legacy: LegacyDatabaseJson, pool: Pool) {
     await this.withTransaction(async (conn) => {
       for (const user of legacy.users || []) {
         await this.execute(
@@ -439,18 +612,35 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           conn,
         )
       }
-    })
+    }, pool)
   }
 
-  private async withTransaction<T>(handler: (conn: PoolClient) => Promise<T>): Promise<T> {
-    const conn = await this.pool.connect()
+  private async withTransaction<T>(handler: (conn: PoolClient) => Promise<T>, pool: Pool = this.pool): Promise<T> {
+    try {
+      return await this.runTransaction(handler, pool)
+    } catch (error) {
+      await this.prepareForConnectionFailure(pool, error)
+      if (pool === this.neonPool && this.activeDatabase === 'local') {
+        return this.runTransaction(handler, this.pool)
+      }
+      throw error
+    }
+  }
+
+  private async runTransaction<T>(handler: (conn: PoolClient) => Promise<T>, pool: Pool): Promise<T> {
+    let conn: PoolClient
+    conn = await pool.connect()
     try {
       await conn.query('BEGIN')
       const result = await handler(conn)
       await conn.query('COMMIT')
       return result
     } catch (error) {
-      await conn.query('ROLLBACK')
+      try {
+        await conn.query('ROLLBACK')
+      } catch (rollbackError) {
+        console.error(`No se pudo completar ROLLBACK (${errorCode(rollbackError)}).`)
+      }
       throw error
     } finally {
       conn.release()
